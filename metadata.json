@@ -1,0 +1,8 @@
+{
+  "name": "Phoenix AI - Intelligence Redefined",
+  "description": "A high-end AI agent interface featuring Phoenix, your persistent, intelligent companion. Built with high-performance React, Tailwind CSS, and Gemini API integration.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": []
+}

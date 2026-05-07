@@ -1,0 +1,124 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- PHASE 3: PRIMITIVE DEFINITIONS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Health Check path
+    match /test/connection {
+      allow get: if true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- VALIDATION HELPERS ---
+    
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 256
+        && (data.displayName == null || (data.displayName is string && data.displayName.size() <= 128))
+        && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 512));
+    }
+
+    function isValidConversation(data) {
+      return data.id is string && data.id.size() <= 128
+        && data.title is string && data.title.size() <= 200
+        && data.userId is string && data.userId == request.auth.uid
+        && (!('isPinned' in data) || data.isPinned is bool);
+    }
+
+    function isValidMessage(data) {
+      return data.id is string && data.id.size() <= 128
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() <= 10000
+        && (!('images' in data) || (data.images is list && data.images.size() <= 10));
+    }
+
+    // --- RULES ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) 
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().keys().hasAll(['uid', 'email', 'createdAt'])
+        && incoming().keys().size() <= 6;
+      allow update: if isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL']);
+    }
+
+    match /users/{userId}/conversations/{conversationId} {
+      // List/Get: Owner only
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId);
+      
+      // Create: Strictly enforced keys and size
+      allow create: if isOwner(userId)
+        && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && incoming().keys().hasAll(['id', 'title', 'userId', 'createdAt', 'updatedAt'])
+        && (incoming().keys().size() == 5 || incoming().keys().size() == 6);
+
+      // Update: Tiered logic
+      allow update: if isOwner(userId)
+        && isValidConversation(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        // Action: Rename, Pin, or Update timestamp
+        && incoming().diff(existing()).affectedKeys().hasAny(['title', 'updatedAt', 'isPinned'])
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId);
+
+      // Messages subcollection
+      match /messages/{messageId} {
+        allow list, get: if isOwner(userId);
+        
+        allow create: if isOwner(userId)
+          && isValidId(messageId)
+          && isValidMessage(incoming())
+          && incoming().keys().hasAll(['id', 'role', 'content', 'timestamp'])
+          && (incoming().keys().size() >= 4 && incoming().keys().size() <= 5);
+
+        // Messages are usually immutable, but allowing update for potential AI corrections/edits
+        allow update: if isOwner(userId)
+          && isValidMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().role == existing().role
+          && incoming().timestamp == existing().timestamp
+          && incoming().diff(existing()).affectedKeys().hasOnly(['content']);
+          
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}
